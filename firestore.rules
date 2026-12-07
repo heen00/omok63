@@ -1,0 +1,359 @@
+rules_version = '2';
+
+// 63기 오목 리그 — Cloud Firestore 보안 규칙
+// 적용: Firebase 콘솔 → Firestore Database → 규칙 탭 → 전체 붙여 넣기 → 게시
+//
+// [4단계 완성]  usernames, users(가입·AI 기록·대국 결과), matchQueue, rooms, games(생성·진행·종료)
+// [관리자 모드]  admins(관리자 명단) · blocked(정리된 계정) + 관리자용 삭제·초기화 권한
+// 여기 적히지 않은 컬렉션은 모두 읽기·쓰기 거부(기본값).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function userPath(uid) { return /databases/$(database)/documents/users/$(uid); }
+    function namePath(key) { return /databases/$(database)/documents/usernames/$(key); }
+    function blockedPath(uid) { return /databases/$(database)/documents/blocked/$(uid); }
+    // 관리자: admins/{uid} 문서가 있는 사람 (콘솔에서만 만들 수 있음)
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // ---------------------------------------------------------------
+    // admins/{uid}: 관리자 명단. 앱에서는 "내가 관리자인지"만 읽을 수 있고, 쓰기는 콘솔에서만
+    // ---------------------------------------------------------------
+    match /admins/{uid} {
+      allow read: if signedIn() && uid == request.auth.uid;
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // blocked/{uid}: 관리자가 정리한 계정. 이 uid로는 프로필·아이디를 다시 만들 수 없음
+    // ---------------------------------------------------------------
+    match /blocked/{uid} {
+      allow read: if signedIn() && (uid == request.auth.uid || isAdmin());
+      allow create: if isAdmin() && uid != request.auth.uid
+        && request.resource.data.keys().hasOnly(['name', 'nameKey', 'by', 'at'])
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.at == request.time;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------
+    // usernames/{key}: 아이디 선점 표
+    //   key = 앞뒤 공백 제거 + NFC + 영문 소문자화한 아이디
+    //   - 생성만 가능, 수정·삭제 불가
+    //   - 같은 쓰기(트랜잭션)에서 내 users 문서의 nameKey가 이 key여야 함
+    //     → users 문서는 한 번만 만들 수 있고 nameKey는 바꿀 수 없으므로 "계정당 아이디 1개"
+    // ---------------------------------------------------------------
+    match /usernames/{key} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && key.matches('^[a-z0-9가-힣]{2,12}$')
+        && request.resource.data.keys().hasOnly(['uid', 'name', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.name is string
+        && request.resource.data.name.lower() == key
+        && request.resource.data.createdAt == request.time
+        && getAfter(userPath(request.auth.uid)).data.nameKey == key
+        && !exists(blockedPath(request.auth.uid));
+      allow update: if false;
+      allow delete: if isAdmin();   // 관리자: 계정 정리 때 아이디 풀어 주기
+    }
+
+    // ---------------------------------------------------------------
+    // users/{uid}: 프로필 · 전적 · 레이팅
+    // ---------------------------------------------------------------
+    function profileKeys() {
+      return ['name', 'nameKey', 'rating', 'wins', 'losses', 'draws', 'games',
+              'rankWR', 'ai', 'aiPoints', 'createdAt'];
+    }
+    function validNewProfile(d) {
+      return d.keys().hasOnly(profileKeys()) && d.keys().hasAll(profileKeys())
+        && d.name is string && d.name.lower() == d.nameKey
+        && d.rating == 1000
+        && d.wins == 0 && d.losses == 0 && d.draws == 0 && d.games == 0
+        && d.rankWR == -1
+        && d.ai is map && d.aiPoints == 0
+        && d.createdAt == request.time;
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn();
+
+      // 가입: 본인 문서만, 초기값 그대로, usernames 선점과 같은 트랜잭션에서만
+      allow create: if signedIn() && uid == request.auth.uid
+        && validNewProfile(request.resource.data)
+        && getAfter(namePath(request.resource.data.nameKey)).data.uid == uid
+        && !exists(blockedPath(uid));
+
+      // (가) 본인: AI 대전 기록·접속 시각만 직접 수정 가능
+      //     승점은 한 판에 0/5/10/25/50점만 늘 수 있음 (AI 대전은 브라우저에서 진행되므로 결과 자체는 자기 신고)
+      allow update: if signedIn() && uid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ai', 'aiPoints', 'lastSeen'])
+        && validAi(request.resource.data.ai)
+        && (request.resource.data.aiPoints - resource.data.aiPoints) in [0, 5, 10, 25, 50];
+
+      // (나) 온라인 대국 결과: 대국을 끝내는 바로 그 쓰기에서만, 두 참가자 모두의 문서에 한 번
+      allow update: if signedIn() && validResult(uid);
+
+      // (다) 관리자: 전적·레이팅·AI 기록 초기화 (이름·가입일은 못 바꿈)
+      allow update: if request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['rating', 'wins', 'losses', 'draws', 'games', 'rankWR', 'rankRating', 'ai', 'aiPoints'])
+        && request.resource.data.rating is int
+        && request.resource.data.aiPoints is int
+        && validAi(request.resource.data.ai)
+        && isAdmin();
+
+      // 관리자: 계정 정리
+      allow delete: if isAdmin();
+    }
+
+    function validAi(ai) {
+      return ai.keys().hasOnly(['easy', 'normal', 'hard'])
+        && ai.easy.w is int && ai.easy.l is int && ai.easy.d is int
+        && ai.normal.w is int && ai.normal.l is int && ai.normal.d is int
+        && ai.hard.w is int && ai.hard.l is int && ai.hard.d is int;
+    }
+
+    // ---------------------------------------------------------------
+    // 4단계: 온라인 대국 결과를 users 문서에 반영하는 규칙
+    //   - lastGame 으로 가리킨 대국이 "이 쓰기 직전엔 playing, 직후엔 finished + resultApplied"
+    //     → 대국 하나당 딱 한 번만 가능 (끝난 대국은 다시 끝낼 수 없으므로)
+    //   - 쓰는 사람과 대상 모두 그 대국의 참가자
+    //   - 승/패/무는 실제 승자(winner)에 맞게 정확히 1 증가
+    //   - 레이팅 변화는 Elo(K=32) 계산값과 ±1 이내 (반올림 차이 허용)
+    // ---------------------------------------------------------------
+    function validResult(uid) {
+      let d = request.resource.data;
+      let o = resource.data;
+      let gid = d.lastGame;
+      let g0 = get(/databases/$(database)/documents/games/$(gid)).data;
+      let g = getAfter(/databases/$(database)/documents/games/$(gid)).data;
+      let isBlack = g.black.uid == uid;
+      let res = g.winner == 'draw' ? 'draw' : ((g.winner == 'B') == isBlack ? 'win' : 'loss');
+      let oppRating = get(userPath(isBlack ? g.white.uid : g.black.uid)).data.rating;
+      let score = res == 'win' ? 1.0 : (res == 'draw' ? 0.5 : 0.0);
+      let expected = 1.0 / (1.0 + math.pow(10.0, (oppRating - o.rating) / 400.0));
+      return d.diff(o).affectedKeys()
+               .hasOnly(['rating', 'wins', 'losses', 'draws', 'games', 'rankWR', 'rankRating', 'lastGame'])
+        && gid is string
+        && g0.status == 'playing'
+        && g.status == 'finished' && g.resultApplied == true
+        && uid in g.players && request.auth.uid in g.players
+        && d.games == o.games + 1
+        && d.wins == o.wins + (res == 'win' ? 1 : 0)
+        && d.losses == o.losses + (res == 'loss' ? 1 : 0)
+        && d.draws == o.draws + (res == 'draw' ? 1 : 0)
+        && d.rating is int
+        && math.abs((d.rating - o.rating) - 32.0 * (score - expected)) <= 1.0
+        && d.rankRating == d.rating
+        && ((d.games < 5 && d.rankWR == -1)
+            || (d.games >= 5 && math.abs(d.rankWR * d.games - d.wins) < 0.001));
+    }
+
+    // ===============================================================
+    // 2단계: 온라인 매칭
+    // ===============================================================
+    function queuePath(uid) { return /databases/$(database)/documents/matchQueue/$(uid); }
+    function roomPath(code) { return /databases/$(database)/documents/rooms/$(code); }
+    function gamePath(id) { return /databases/$(database)/documents/games/$(id); }
+    // 하트비트가 2분 안에 있었는지 (서버 시각 기준)
+    function fresh(ts) { return ts is timestamp && ts > request.time - duration.value(2, 'm'); }
+    function myName() { return get(userPath(request.auth.uid)).data.name; }
+    function myRating() { return get(userPath(request.auth.uid)).data.rating; }
+    // 같은 쓰기에서 새로 만들어지는 대국이고, 참가자가 정확히 [흑, 백]인지
+    function newGameWith(gameId, blackUid, whiteUid) {
+      return gameId is string
+        && !exists(gamePath(gameId))
+        && getAfter(gamePath(gameId)).data.players == [blackUid, whiteUid];
+    }
+
+    // ---------------------------------------------------------------
+    // matchQueue/{uid}: 빠른 대전 대기열 (문서 ID = 내 uid → 한 사람당 한 자리, 자기 자신과 매칭 불가)
+    // ---------------------------------------------------------------
+    function validQueue(uid, d) {
+      return d.keys().hasOnly(['uid', 'name', 'rating', 'joinedAt', 'heartbeat', 'status', 'gameId'])
+        && d.uid == uid
+        && d.name == myName()
+        && d.rating == myRating()
+        && ((d.status == 'waiting' && d.gameId == null)
+            || (d.status == 'matched' && d.gameId is string))
+        && (d.joinedAt == request.time || (resource != null && d.joinedAt == resource.data.joinedAt))
+        && (d.heartbeat == request.time || (resource != null && d.heartbeat == resource.data.heartbeat));
+    }
+    match /matchQueue/{uid} {
+      allow read: if signedIn();
+      // 본인: 대기 등록·하트비트·매칭 표시
+      allow create, update: if signedIn() && uid == request.auth.uid
+        && validQueue(uid, request.resource.data);
+      // 다른 사람(나중에 온 사람): 살아 있는 대기자를 matched로 바꾸며 새 대국 생성
+      //   → 대기자가 흑, 바꾸는 사람이 백
+      allow update: if signedIn() && uid != request.auth.uid
+        && resource.data.status == 'waiting' && fresh(resource.data.heartbeat)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'gameId'])
+        && request.resource.data.status == 'matched'
+        && newGameWith(request.resource.data.gameId, uid, request.auth.uid);
+      allow delete: if signedIn() && (uid == request.auth.uid || isAdmin());
+    }
+
+    // ---------------------------------------------------------------
+    // rooms/{code}: 방 대전 (열린 방은 누구나 입장, 방장이 흑)
+    // ---------------------------------------------------------------
+    function validNewRoom(code, d) {
+      return code.matches('^[0-9]{4}$')
+        && d.keys().hasOnly(['code', 'hostUid', 'hostName', 'hostRating', 'createdAt', 'heartbeat', 'status', 'gameId'])
+        && d.code == code
+        && d.hostUid == request.auth.uid
+        && d.hostName == myName()
+        && d.hostRating == myRating()
+        && d.createdAt == request.time && d.heartbeat == request.time
+        && d.status == 'open' && d.gameId == null;
+    }
+    match /rooms/{code} {
+      allow read: if signedIn();
+      allow create: if signedIn() && validNewRoom(code, request.resource.data);
+      // 버려진 방(이미 시작됨 또는 방장 2분 넘게 응답 없음)의 코드 재사용
+      allow update: if signedIn()
+        && (resource.data.status == 'started' || !fresh(resource.data.heartbeat))
+        && validNewRoom(code, request.resource.data);
+      // 방장 하트비트
+      allow update: if signedIn() && resource.data.hostUid == request.auth.uid
+        && resource.data.status == 'open'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['heartbeat'])
+        && request.resource.data.heartbeat == request.time;
+      // 입장: 열린 방을 started로 바꾸며 새 대국 생성
+      allow update: if signedIn() && resource.data.hostUid != request.auth.uid
+        && resource.data.status == 'open' && fresh(resource.data.heartbeat)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'gameId'])
+        && request.resource.data.status == 'started'
+        && newGameWith(request.resource.data.gameId, resource.data.hostUid, request.auth.uid);
+      allow delete: if signedIn() && (resource.data.hostUid == request.auth.uid || isAdmin());
+    }
+
+    // ---------------------------------------------------------------
+    // games/{gameId}
+    //   생성: 매칭을 성사시킨 사람(백)만, 상대의 "동의 기록"이 같은 쓰기에 있어야 함
+    //     - 빠른 대전: 두 사람의 matchQueue.gameId 가 이 대국
+    //     - 방 대전:   rooms/{코드}.gameId 가 이 대국이고 방장이 흑
+    //   → 남을 억지로 대국에 끌어들이거나, 이름을 속일 수 없음
+    // ---------------------------------------------------------------
+    function gameKeys() {
+      return ['black', 'white', 'players', 'size', 'moves', 'turn', 'status', 'winner', 'endReason',
+              'mode', 'roomCode', 'createdAt', 'lastMoveAt', 'hb', 'reaction', 'resultApplied', 'endedAt'];
+    }
+    function validNewGame(gameId, d) {
+      return d.keys().hasOnly(gameKeys()) && d.keys().hasAll(gameKeys())
+        && d.black.keys().hasOnly(['uid', 'name']) && d.white.keys().hasOnly(['uid', 'name'])
+        && d.white.uid == request.auth.uid
+        && d.black.uid != d.white.uid
+        && d.players == [d.black.uid, d.white.uid]
+        && d.black.name == get(userPath(d.black.uid)).data.name
+        && d.white.name == myName()
+        && d.size == 15 && d.moves == [] && d.turn == 'B' && d.status == 'playing'
+        && d.winner == null && d.endReason == null && d.reaction == null
+        && d.resultApplied == false && d.endedAt == null
+        && d.createdAt == request.time && d.lastMoveAt == request.time
+        && d.hb.keys().hasOnly(d.players) && d.hb.size() == 2
+        && d.hb[d.black.uid] == request.time && d.hb[d.white.uid] == request.time
+        && ((d.mode == 'quick' && d.roomCode == null
+              && getAfter(queuePath(d.black.uid)).data.gameId == gameId
+              && getAfter(queuePath(d.white.uid)).data.gameId == gameId)
+            || (d.mode == 'room' && d.roomCode is string
+              && getAfter(roomPath(d.roomCode)).data.hostUid == d.black.uid
+              && getAfter(roomPath(d.roomCode)).data.gameId == gameId));
+    }
+    // ---------------------------------------------------------------
+    // 3단계: 대국 진행
+    //   - 참가자 두 명만, 진행 중(playing)인 대국만 수정 가능 → 끝난 대국은 수정 불가
+    //   - 허용되는 변경은 아래 6가지뿐: 착수 / 하트비트 / 이모지 / 기권 / 시간패 / 연결 끊김 승리
+    //   - 시간 판정은 모두 서버 시각(request.time) 기준
+    // ---------------------------------------------------------------
+    function me() { return request.auth.uid; }
+    function myChar() { return me() == resource.data.black.uid ? 'B' : 'W'; }
+    function oppChar() { return myChar() == 'B' ? 'W' : 'B'; }
+    function oppUid() { return me() == resource.data.black.uid ? resource.data.white.uid : resource.data.black.uid; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function moveDeadline() { return resource.data.lastMoveAt + duration.value(62, 's'); } // 60초 + 지연 여유 2초
+    // 하트비트 맵에서는 내 값만, 서버 시각으로만 바꿀 수 있음
+    function hbOk() {
+      return request.resource.data.hb.diff(resource.data.hb).affectedKeys().hasOnly([me()])
+        && (request.resource.data.hb[me()] == resource.data.hb[me()]
+            || request.resource.data.hb[me()] == request.time);
+    }
+    function endFields() { return ['status', 'winner', 'endReason', 'endedAt', 'resultApplied']; }
+    // 4단계: 대국을 끝내는 쓰기는 같은 트랜잭션에서 두 사람의 기록을 반드시 함께 갱신해야 함
+    //        (users 쪽 규칙 validResult 가 승패·Elo 값까지 검사) → 결과 반영 누락·중복 불가
+    function resultOk(gid) {
+      let b = resource.data.black.uid;
+      let w = resource.data.white.uid;
+      return request.resource.data.resultApplied == true
+        && getAfter(userPath(b)).data.lastGame == gid
+        && getAfter(userPath(w)).data.lastGame == gid
+        && getAfter(userPath(b)).data.games == get(userPath(b)).data.games + 1
+        && getAfter(userPath(w)).data.games == get(userPath(w)).data.games + 1;
+    }
+    function endsWith(gid, winner, reason) {
+      return request.resource.data.status == 'finished'
+        && request.resource.data.winner == winner
+        && request.resource.data.endReason == reason
+        && request.resource.data.endedAt == request.time
+        && resultOk(gid);
+    }
+
+    // ① 착수: 내 차례, 제한시간 안, 정확히 한 수 추가, 빈 칸, 차례 넘김 (또는 5목 승리 / 판이 꽉 차 무승부)
+    function isMove(gid) {
+      let d = request.resource.data;
+      let o = resource.data;
+      let n = o.moves.size();
+      return changed().hasOnly(['moves', 'turn', 'lastMoveAt', 'hb', 'status', 'winner', 'endReason', 'endedAt', 'resultApplied'])
+        && o.turn == myChar()
+        && request.time <= moveDeadline()
+        && d.moves.size() == n + 1
+        && (n == 0 || d.moves[0:n] == o.moves)   // 기존 수는 그대로 (n==0일 때 [0:0] 슬라이스는 오류가 나서 따로 처리)
+        && d.moves[n] is int && d.moves[n] >= 0 && d.moves[n] < 225
+        && !(d.moves[n] in o.moves)
+        && d.lastMoveAt == request.time
+        && hbOk()
+        && ((d.status == 'playing' && d.turn == oppChar() && d.resultApplied == false
+              && d.winner == null && d.endReason == null && d.endedAt == null)
+            || endsWith(gid, myChar(), 'five')                  // ※ 5목 여부 자체는 규칙으로 검증 불가(README 참고)
+            || (n + 1 == 225 && endsWith(gid, 'draw', 'full')));
+    }
+    // ② 하트비트
+    function isHeartbeat() { return changed().hasOnly(['hb']) && hbOk(); }
+    // ③ 이모지 반응 (정해진 4개만)
+    function isReaction() {
+      let r = request.resource.data.reaction;
+      return changed().hasOnly(['reaction', 'hb']) && hbOk()
+        && r.keys().hasOnly(['by', 'emoji', 'at'])
+        && r.by == me() && r.emoji in ['👍', '😮', '😂', '🙏'] && r.at == request.time;
+    }
+    // ④ 기권: 승자는 반드시 상대
+    function isResign(gid) { return changed().hasOnly(endFields()) && endsWith(gid, oppChar(), 'resign'); }
+    // ⑤ 시간패: 차례인 사람이 62초를 넘김 → 그 반대 색 승리 (어느 참가자든 기록 가능)
+    function isTimeout(gid) {
+      return changed().hasOnly(endFields())
+        && request.time > moveDeadline()
+        && endsWith(gid, resource.data.turn == 'B' ? 'W' : 'B', 'timeout');
+    }
+    // ⑥ 연결 끊김: 상대 하트비트가 30초 넘게 없음 → 내 승리
+    function isDisconnectWin(gid) {
+      return changed().hasOnly(endFields())
+        && resource.data.hb[oppUid()] < request.time - duration.value(30, 's')
+        && endsWith(gid, myChar(), 'disconnect');
+    }
+
+    match /games/{gameId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && validNewGame(gameId, request.resource.data);
+      allow update: if signedIn()
+        && request.auth.uid in resource.data.players
+        && resource.data.status == 'playing'
+        && (isMove(gameId) || isHeartbeat() || isReaction()
+            || isResign(gameId) || isTimeout(gameId) || isDisconnectWin(gameId));
+      allow delete: if isAdmin();   // 관리자: 대국 기록 지우기
+    }
+  }
+}

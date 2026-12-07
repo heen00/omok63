@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>63기 오목 리그</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>⚫ 63기 오목 리그 ⚪<small>AI를 이기고 랭킹에 이름을 올려 보세요</small></h1>
+    <nav class="tabs">
+      <button id="tabPlay" class="on">대국</button>
+      <button id="tabRank">랭킹</button>
+      <button id="tabProfile" class="hidden">프로필</button>
+      <button id="tabAdmin" class="hidden">관리</button>
+    </nav>
+  </header>
+
+  <!-- 계정 상태 줄 -->
+  <div class="account-bar" id="accountBar">
+    <span id="acctText">불러오는 중…</span>
+    <span class="acct-actions">
+      <button class="btn ghost small hidden" id="loginOpenBtn">로그인 / 회원가입</button>
+      <button class="btn ghost small hidden" id="logoutBtn">로그아웃</button>
+    </span>
+  </div>
+
+  <!-- 로그인 / 회원가입 화면 -->
+  <section id="viewAuth" class="hidden">
+    <div class="card">
+      <div class="seg two" id="authSeg">
+        <button data-mode="login" class="on">로그인</button>
+        <button data-mode="signup">회원가입</button>
+      </div>
+      <form id="authForm" novalidate>
+        <label class="field" for="authId">아이디</label>
+        <input id="authId" type="text" maxlength="20" placeholder="2~12자 · 한글/영문/숫자"
+               autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <label class="field" for="authPw">비밀번호</label>
+        <input id="authPw" type="password" placeholder="6자 이상" autocomplete="current-password">
+        <div id="pw2Box" class="hidden">
+          <label class="field" for="authPw2">비밀번호 확인</label>
+          <input id="authPw2" type="password" placeholder="비밀번호를 한 번 더 입력" autocomplete="new-password">
+        </div>
+        <div class="err" id="authErr" role="alert"></div>
+        <button class="btn" id="authSubmit" type="submit">로그인</button>
+      </form>
+      <p class="notice">⚠️ <b>비밀번호 찾기 기능이 없어요.</b> 잊어버리면 계정을 되찾을 수 없으니 꼭 기억해 두세요!</p>
+      <button class="btn ghost wide" id="guestBtn">게스트로 AI 대전만 하기</button>
+      <p class="hint">로그인하면 온라인 대전과 서버 랭킹을 이용할 수 있어요. 게스트는 AI 대전만 가능하고 기록은 이 기기에만 저장돼요.</p>
+    </div>
+  </section>
+
+  <!-- 설정 화면 (로비) -->
+  <section id="viewSetup" class="hidden">
+    <!-- 온라인 대전 -->
+    <div class="card hidden" id="onlineCard">
+      <h2>🌐 온라인 대전</h2>
+      <div id="onlineGuest" class="hidden">
+        <p class="hint" style="margin-top:0">로그인하면 다른 사람과 실시간으로 대국할 수 있어요.</p>
+        <button class="btn ghost wide" id="onlineLoginBtn">로그인 / 회원가입</button>
+      </div>
+      <div id="onlineMember" class="hidden">
+        <div class="seg two">
+          <button id="quickBtn">⚡ 빠른 대전<span>기다리는 사람과 바로 매칭</span></button>
+          <button id="makeRoomBtn">🏠 방 만들기<span>누구나 들어올 수 있어요</span></button>
+        </div>
+        <label class="field" style="margin-top:16px">열린 방</label>
+        <ul class="rooms" id="roomList"><li class="empty">불러오는 중…</li></ul>
+        <form class="code-row" id="codeForm" novalidate>
+          <input id="codeInput" type="text" inputmode="numeric" maxlength="4" placeholder="방 코드 4자리" autocomplete="off">
+          <button class="btn ghost" type="submit" id="codeBtn">코드로 입장</button>
+        </form>
+        <div class="err" id="onlineErr" role="alert"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>🤖 AI 대전</h2>
+      <div id="guestNameBox">
+        <label class="field" for="nameInput">내 이름</label>
+        <input id="nameInput" type="text" maxlength="12" placeholder="이름 또는 닉네임 (최대 12자)" autocomplete="off">
+        <div class="err" id="nameErr"></div>
+        <div class="chips" id="nameChips"></div>
+      </div>
+      <div id="meBox" class="hidden">
+        <label class="field">내 계정</label>
+        <div class="me-box">👤 <b id="meAcctName"></b><span class="tag">로그인됨</span></div>
+      </div>
+      <div id="myStatsBox" class="hidden">
+        <div class="mystats">
+          <div><b id="msGames">0</b><small>대국</small></div>
+          <div><b id="msRecord">0-0-0</b><small>승-패-무</small></div>
+          <div><b id="msRate">-</b><small>승률</small></div>
+          <div><b id="msPoints">0</b><small>승점</small></div>
+        </div>
+      </div>
+
+      <label class="field">AI 난이도</label>
+      <div class="seg" id="levelSeg">
+        <button data-level="easy">쉬움<span>승리 +10점</span></button>
+        <button data-level="normal" class="on">보통<span>승리 +25점</span></button>
+        <button data-level="hard">어려움<span>승리 +50점</span></button>
+      </div>
+
+      <label class="field">내 돌</label>
+      <div class="seg two" id="colorSeg">
+        <button data-color="1" class="on">⚫ 흑 (먼저 두기)</button>
+        <button data-color="2">⚪ 백 (나중에 두기)</button>
+      </div>
+
+      <button class="btn" id="startBtn">대국 시작</button>
+      <p class="hint">가로·세로·대각선으로 같은 색 돌 5개를 먼저 이으면 승리! (렌주 금수 없는 자유 규칙, 6목 이상도 승리)<br>무승부는 +5점, 패배는 0점이에요.</p>
+    </div>
+  </section>
+
+  <!-- 빠른 대전 대기 화면 -->
+  <section id="viewWait" class="hidden">
+    <div class="card center">
+      <div class="hero spin">⚫⚪</div>
+      <h2>상대를 찾고 있어요</h2>
+      <div class="big-time" id="waitTime">0:00</div>
+      <p class="hint" id="waitHint">다른 사람이 '빠른 대전'을 누르면 바로 시작돼요.<br>먼저 기다린 사람이 흑(먼저 두기)이에요.</p>
+      <button class="btn ghost wide" id="waitCancel">취소</button>
+    </div>
+  </section>
+
+  <!-- 방 대기 화면 -->
+  <section id="viewRoom" class="hidden">
+    <div class="card center">
+      <h2>🏠 내 방</h2>
+      <p class="hint" style="margin:0">방 코드</p>
+      <div class="room-code" id="roomCode">----</div>
+      <div class="big-time" id="roomTime">0:00</div>
+      <p class="hint">열린 방 목록에 표시되고 있어요. 누구든 입장하면 바로 대국이 시작돼요.<br>방장은 흑(먼저 두기)이에요.</p>
+      <button class="btn ghost wide danger" id="roomClose">방 닫기</button>
+    </div>
+  </section>
+
+  <!-- 대국 화면 (AI · 온라인 공용) -->
+  <section id="viewGame" class="hidden">
+    <div class="bar">
+      <div class="who" id="whoMe"><span class="stone b" id="meStone"></span><span class="name" id="meName">나</span><span class="react" id="reactMe"></span></div>
+      <span class="vs" id="vsLabel">VS AI · 보통</span>
+      <div class="who" id="whoAi"><span class="react" id="reactOpp"></span><span class="name" id="oppName">AI</span><span class="stone w" id="aiStone"></span></div>
+    </div>
+    <div class="status" id="status">내 차례예요</div>
+    <div class="clock hidden" id="clock"></div>
+    <button class="btn claim hidden" id="claimBtn">🔌 상대 연결 끊김 — 승리 처리</button>
+    <div class="board-wrap">
+      <canvas id="board" width="560" height="560" aria-label="오목판"></canvas>
+    </div>
+    <div class="emoji-bar hidden" id="emojiBar">
+      <button data-emoji="👍">👍</button><button data-emoji="😮">😮</button><button data-emoji="😂">😂</button><button data-emoji="🙏">🙏</button>
+    </div>
+    <div class="actions">
+      <button class="btn ghost danger" id="resignBtn">🏳️ 기권</button>
+      <button class="btn ghost" id="soundBtn">🔊 소리 켬</button>
+      <button class="btn ghost hidden" id="againBtn">↻ 새 대국</button>
+      <button class="btn ghost hidden" id="lobbyBtn">🏠 로비로</button>
+      <button class="btn ghost hidden" id="rematchBtn">⚡ 다시 매칭</button>
+    </div>
+    <p class="meta" id="moveMeta">수: 0</p>
+  </section>
+
+  <!-- 랭킹 화면 -->
+  <section id="viewRank" class="hidden">
+    <!-- 로그인: 서버 랭킹 -->
+    <div class="card hidden" id="srvRankCard">
+      <div class="rank-head">
+        <h2>🏆 랭킹</h2>
+      </div>
+      <div class="seg mini" id="srvSortSeg">
+        <button data-board="rating" class="on">온라인 레이팅</button>
+        <button data-board="winrate">온라인 승률</button>
+        <button data-board="ai">AI 승점</button>
+      </div>
+      <div id="srvRankTable" style="margin-top:12px"></div>
+      <p class="hint" id="srvRankHint"></p>
+    </div>
+
+    <!-- 게스트: 이 기기 랭킹 (기존) -->
+    <div id="localRankBox">
+    <div class="card">
+      <div class="rank-head">
+        <h2>🏆 랭킹</h2>
+        <div class="seg two mini" id="sortSeg">
+          <button data-sort="points" class="on">승점순</button>
+          <button data-sort="rate">승률순</button>
+        </div>
+      </div>
+      <div id="rankTable"></div>
+      <p class="hint" id="rankHint">승률순은 3판 이상 둔 사람만 표시돼요.</p>
+    </div>
+    <div class="card" id="histCard">
+      <h2 id="histTitle">최근 대국</h2>
+      <ul class="hist" id="histList"></ul>
+    </div>
+    <div style="text-align:right">
+      <button class="btn ghost danger" id="resetBtn">기록 전체 초기화</button>
+    </div>
+    </div>
+  </section>
+
+  <!-- 내 프로필 (로그인) -->
+  <section id="viewProfile" class="hidden">
+    <div class="card">
+      <div class="rank-head">
+        <h2 id="pfName">👤</h2>
+        <span class="hint" id="pfJoined" style="margin:0"></span>
+      </div>
+      <div class="mystats">
+        <div><b id="pfRating">-</b><small>레이팅</small></div>
+        <div><b id="pfRecord">-</b><small>온라인 승-패-무</small></div>
+        <div><b id="pfRate">-</b><small>승률</small></div>
+        <div><b id="pfRank">-</b><small>레이팅 순위</small></div>
+      </div>
+      <p class="hint">내 UID: <code id="pfUid"></code> <span>(관리자 지정할 때 필요해요)</span></p>
+    </div>
+    <div class="card">
+      <h2>🌐 최근 온라인 대국</h2>
+      <ul class="hist" id="pfRecent"><li class="empty">불러오는 중…</li></ul>
+    </div>
+    <div class="card">
+      <h2>🤖 AI 대전 기록</h2>
+      <table>
+        <thead><tr><th>#</th><th>난이도</th><th>승</th><th>패</th><th>무</th></tr></thead>
+        <tbody id="pfAi"></tbody>
+      </table>
+      <p class="hint" id="pfAiPoints"></p>
+    </div>
+  </section>
+
+  <!-- 관리자 모드 (admins/{uid} 문서가 있는 사람만) -->
+  <section id="viewAdmin" class="hidden">
+    <div class="card">
+      <div class="rank-head">
+        <h2>🛠 회원 관리</h2>
+        <button class="btn ghost small" id="adRefresh">↻ 새로고침</button>
+      </div>
+      <input id="adSearch" type="text" maxlength="20" placeholder="이름으로 찾기" autocomplete="off">
+      <p class="hint" id="adCount"></p>
+      <div id="adUserList"><div class="empty">불러오는 중…</div></div>
+      <p class="hint">줄을 누르면 자세한 정보와 관리 버튼이 나와요. 최근 가입한 500명까지 보여요.</p>
+    </div>
+
+    <div class="card hidden" id="adDetail"></div>
+
+    <div class="card">
+      <h2>🚫 정리된 계정</h2>
+      <ul class="rooms" id="adBlocked"><li class="empty">없어요</li></ul>
+      <p class="hint">
+        정리된 계정은 기록이 지워지고 다시 가입·로그인해도 쓸 수 없어요.<br>
+        로그인 계정 자체는 남아 있어서, <b>같은 아이디를 다른 사람이 쓰게 하려면</b> Firebase 콘솔 → Authentication → 사용자에서
+        아래 표시된 내부 이메일의 계정을 삭제해 주세요.
+      </p>
+    </div>
+  </section>
+
+  <footer id="footNote">로그인하면 기록이 서버에 저장되고, 게스트 기록은 이 기기의 브라우저에만 저장돼요.<br>Made with Claude Code · 63기 AI 바이브코딩 소모임</footer>
+</div>
+
+<!-- 결과 / 확인 모달 -->
+<div class="modal" id="modal">
+  <div class="box">
+    <div class="big" id="mBig">🎉</div>
+    <h3 id="mTitle">승리!</h3>
+    <p id="mText"></p>
+    <div class="row" id="mRow"></div>
+  </div>
+</div>
+</body>
+</html>
